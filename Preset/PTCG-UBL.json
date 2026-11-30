@@ -17,7 +17,7 @@
       "title_font_size": 60,
       "title_font": "NotoSansTC-Black",
       "number_font": "digital-7",
-      "bg_color": "#FD9608",
+      "bg_color": "#fd9608",
       "text_color": "#ffffff",
       "stopwatch_color": "#ef4444",
       "reset_seconds": 1500
@@ -27,7 +27,7 @@
       "title_font_size": 60,
       "title_font": "NotoSansTC-Black",
       "number_font": "digital-7",
-      "bg_color": "#0E7A00",
+      "bg_color": "#0e7a00",
       "text_color": "#ffffff",
       "stopwatch_color": "#ef4444",
       "reset_seconds": 1500
