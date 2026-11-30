@@ -71,6 +71,9 @@
     border: 1px solid var(--border); padding: 6px 8px; border-radius: 3px; font: inherit; }
   #settings select { width: 100%; background: var(--bg); color: #fff; border: 1px solid var(--border);
     padding: 7px 8px; border-radius: 3px; font: inherit; }
+  #presetApply, #presetExport, #presetReload { font-size: 13px; white-space: nowrap; }
+  #settings .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #settings .two select { font-size: 13px; padding: 7px 4px; min-width: 0; }
   #settings .row { display: flex; gap: 4px; align-items: center; }
   #settings .row .btn { flex: 1; padding: 6px 4px; }
   #settings .time { display: flex; gap: 8px; align-items: center; }
@@ -118,10 +121,18 @@
         </div>
       </div>
       <h2>Settings</h2>
-      <label for="titleFontSel">Title Font</label>
-      <select id="titleFontSel"></select>
-      <label for="numFontSel">Number Font</label>
-      <select id="numFontSel"></select>
+      <label for="presetSel">Presets</label>
+      <select id="presetSel"></select>
+      <div class="row" style="margin-top:6px">
+        <button class="btn on" id="presetApply">Apply</button>
+        <button class="btn" id="presetExport">Export…</button>
+        <button class="btn" id="presetReload" title="Re-read the Preset folder" style="flex:0 0 40px">↻</button>
+      </div>
+      <hr>
+      <div class="two">
+        <div><label for="titleFontSel">Title Font</label><select id="titleFontSel"></select></div>
+        <div><label for="numFontSel">Number Font</label><select id="numFontSel"></select></div>
+      </div>
       <hr>
       <label>Display Timers Count</label>
       <div class="row" id="countBtns"></div>
@@ -232,14 +243,78 @@ function loadFont(name) {
   face.load().then(() => document.fonts.add(face)).catch((e) => console.warn("Font failed to load:", name, e));
 }
 // returns a font-family string, or "" (use the default) if the name isn't a known font
+const normFont = (x) => String(x || "").toLowerCase().replace(/[\s_-]+/g, "");
+function resolveFont(name) {          // "NotoSansTC - Black" also matches NotoSansTC-Black.ttf
+  if (!name) return "";
+  if (FONT_FILES.has(name)) return name;
+  const n = normFont(name);
+  return FONT_NAMES.find((f) => normFont(f) === n) || "";
+}
 const fam = (name, fallback) => {
-  if (!name || !FONT_FILES.has(name)) return "";
-  loadFont(name);
-  return `"${name.replace(/"/g, "")}", ${fallback}`;
+  const key = resolveFont(name);
+  if (!key) return "";
+  loadFont(key);
+  return `"${key.replace(/"/g, "")}", ${fallback}`;
 };
+
+async function listPresetFiles(force) {
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(PRESET_CACHE_KEY)); } catch (e) {}
+  if (!force && cached && Array.isArray(cached.files) && Date.now() - cached.t < FONT_CACHE_MS) return cached.files;
+  const r = detectRepo();
+  if (r) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${r.owner}/${r.repo}/contents/${PRESET_DIR}`,
+        { headers: { Accept: "application/vnd.github+json" } });
+      if (res.ok) {
+        const files = (await res.json()).filter((x) => x.type === "file" && /\.json$/i.test(x.name)).map((x) => x.name);
+        try { localStorage.setItem(PRESET_CACHE_KEY, JSON.stringify({ t: Date.now(), files })); } catch (e) {}
+        return files;
+      }
+    } catch (e) {}
+  }
+  return cached && Array.isArray(cached.files) ? cached.files : [];
+}
+
+async function loadPresetFiles(force) {
+  const files = await listPresetFiles(force);
+  const out = await Promise.all(files.map(async (f) => {
+    try {
+      const res = await fetch(`${PRESET_DIR}/${encodeURI(f)}`, { cache: "no-cache" });
+      if (!res.ok) return null;
+      const j = await res.json();
+      if (!j || !Array.isArray(j.timers) || !j.timers.length) return null;
+      return { name: String(j.name || f.replace(/\.json$/i, "")), data: { visible_count: j.visible_count, timers: j.timers } };
+    } catch (e) { return null; }
+  }));
+  const list = out.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  return list.length ? list : FALLBACK_PRESETS;
+}
 
 const MAX_SECONDS = 99 * 60 + 59;
 const SESSION_KEY = "tournament_timer_session";
+
+// Presets live as one .json file each in the repo's "Preset" folder (found via the GitHub API).
+// This built-in copy is only a fallback for when that folder can't be read.
+const PRESET_DIR = "Preset";
+const PRESET_CACHE_KEY = "tournament_timer_preset_files";
+const FALLBACK_PRESETS = [
+  {
+    name: "[PTCG] UBL",
+    data: {
+      visible_count: 3,
+      timers: [
+        { title: "大師組", title_font_size: 60, title_font: "NotoSansTC - Black", number_font: "digital-7",
+          bg_color: "#0049B8", text_color: "#ffffff", stopwatch_color: "#ef4444", reset_seconds: 1500 },
+        { title: "少年組", title_font_size: 60, title_font: "NotoSansTC - Black", number_font: "digital-7",
+          bg_color: "#FD9608", text_color: "#ffffff", stopwatch_color: "#ef4444", reset_seconds: 1500 },
+        { title: "孩童組", title_font_size: 60, title_font: "NotoSansTC - Black", number_font: "digital-7",
+          bg_color: "#0E7A00", text_color: "#ffffff", stopwatch_color: "#ef4444", reset_seconds: 1500 },
+      ],
+    },
+  },
+];
+
 const CODE_RE = /^[A-Za-z0-9_-]{3,32}$/;
 const $ = (s) => document.querySelector(s);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -445,6 +520,10 @@ const app = {
     $("#fsBtn").onclick = () => this.toggleFs();
     $("#settingsBtn").onclick = () => this.toggleSettings();
     $("#applyBtn").onclick = () => this.apply();
+    $("#presetApply").onclick = () => this.applyPreset();
+    $("#presetExport").onclick = () => this.exportPreset();
+    $("#presetReload").onclick = () => this.reloadPresets(true);
+    this.reloadPresets(false);
     $("#titleFontSel").onchange = (e) => this.write({ [this.selected]: { title_font: e.target.value } });
     $("#numFontSel").onchange = (e) => this.write({ [this.selected]: { number_font: e.target.value } });
     let bgTimer = null;
@@ -499,6 +578,58 @@ const app = {
     if (start) this.join(start); else this.showJoin();
   },
 
+  // ---- presets: one .json file per preset in the repo's Preset folder ----
+  presets: [],
+  async reloadPresets(force) {
+    const sel = $("#presetSel");
+    sel.innerHTML = '<option value="">Loading…</option>';
+    this.presets = await loadPresetFiles(force);
+    this.fillPresets();
+  },
+  fillPresets() {
+    const sel = $("#presetSel");
+    sel.innerHTML = "";
+    this.presets.forEach((p, i) => {
+      const o = document.createElement("option"); o.value = String(i); o.textContent = p.name; sel.appendChild(o);
+    });
+    if (!this.presets.length) sel.innerHTML = '<option value="">(no presets found)</option>';
+  },
+  selectedPreset() { return this.presets[Number($("#presetSel").value)]; },
+  exportPreset() {
+    const cur = this.selectedPreset();
+    const name = (prompt("Preset name (the file will be named after it):", cur ? cur.name : "") || "").trim();
+    if (!name) return;
+    const out = {
+      name,
+      visible_count: this.vCount,
+      timers: this.timers.map((t) => ({
+        title: t.title, title_font_size: t.titleFontSize, title_font: t.titleFont, number_font: t.numberFont,
+        bg_color: t.bgColor, text_color: t.textColor, stopwatch_color: t.swColor, reset_seconds: t.resetSeconds,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(out, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name.replace(/[\\/:*?"<>|]/g, "_") + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  applyPreset() {
+    const p = this.selectedPreset();
+    if (!p || !this.code) return;
+    if (this.timers.some((t) => t.running) && !confirm(`Apply "${p.name}"? Running timers will be reset.`)) return;
+    const patches = {};
+    p.data.timers.forEach((d, i) => {
+      const secs = clamp(Number(d.reset_seconds) || 0, 0, MAX_SECONDS);
+      patches[i] = {
+        ...d, reset_seconds: secs,
+        title_font: resolveFont(d.title_font) || d.title_font || "",
+        number_font: resolveFont(d.number_font) || d.number_font || "",
+        running: false, started_at: null, base_seconds: secs, base_overtime: false,
+      };
+    });
+    this.write(patches, { visible_count: clamp(Number(p.data.visible_count) || 1, 1, 3) });
+  },
   onFontsLoaded() {
     const fill = (sel) => {
       sel.innerHTML = "";
