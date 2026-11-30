@@ -228,10 +228,18 @@ function loadFont(name) {
   face.load().then(() => document.fonts.add(face)).catch((e) => console.warn("Font failed to load:", name, e));
 }
 // returns a font-family string, or "" (use the default) if the name isn't a known font
+const normFont = (x) => String(x || "").toLowerCase().replace(/[\s_-]+/g, "");
+function resolveFont(name) {          // "NotoSansTC - Black" also matches NotoSansTC-Black.ttf
+  if (!name) return "";
+  if (FONT_FILES.has(name)) return name;
+  const n = normFont(name);
+  return FONT_NAMES.find((f) => normFont(f) === n) || "";
+}
 const fam = (name, fallback) => {
-  if (!name || !FONT_FILES.has(name)) return "";
-  loadFont(name);
-  return `"${name.replace(/"/g, "")}", ${fallback}`;
+  const key = resolveFont(name);
+  if (!key) return "";
+  loadFont(key);
+  return `"${key.replace(/"/g, "")}", ${fallback}`;
 };
 
 const fmt = (n) => String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
