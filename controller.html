@@ -105,7 +105,7 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
-import { getDatabase, ref, onValue, update } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js";
+import { getDatabase, ref, onValue, update, remove, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCY1rLVqejcTKBP7rtVGGanlL8tuIie9L0",
@@ -121,6 +121,8 @@ const db = getDatabase(initializeApp(firebaseConfig));
 const MAX = 99 * 60 + 59;
 const SESSION_KEY = "tournament_timer_session";
 const CODE_RE = /^[A-Za-z0-9_-]{3,32}$/;
+const IDLE_MS = 12 * 60 * 60 * 1000;   // a session closes after 12 hours without activity
+const isPrivateCode = (c) => /^[A-Za-z0-9]{16}$/.test(c || "");   // codes from "New session" are never shown
 const $ = (s) => document.querySelector(s);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const buzz = () => { try { navigator.vibrate && navigator.vibrate(15); } catch (e) {} };
@@ -145,7 +147,24 @@ function write(patches, extra) {
     for (const [k, v] of Object.entries(p)) u[`timers/${i}/${k}`] = v;
   }
   Object.assign(u, extra || {});
-  if (Object.keys(u).length) update(ref(db, "sessions/" + S.code), u);
+  if (!Object.keys(u).length) return;
+  u.last_active = serverTimestamp();      // any change counts as activity
+  update(ref(db, "sessions/" + S.code), u).catch((err) => {
+    if (/permission_denied/i.test(String(err.code || err.message))) closeExpired();
+    else console.warn("Write failed:", err);
+  });
+}
+
+// the session was idle for 12 hours: delete it and go back to the code screen
+function closeExpired() {
+  const c = S.code;
+  if (!c) return;
+  leave(true);
+  remove(ref(db, "sessions/" + c)).catch(() => {});
+  S.code = null; S.data = null; S.count = 0;
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+  showJoin();
+  $("#err").textContent = "That session was closed after 12 hours without activity. Start a new session on the timer display.";
 }
 
 const timerAt = (i) => (S.data && S.data.timers && S.data.timers[i]) || {};
@@ -365,7 +384,7 @@ function join(code) {
   try { localStorage.setItem(SESSION_KEY, code); } catch (e) {}
   $("#join").classList.remove("open");
   $("#app").hidden = false;
-  $("#code").textContent = code;
+  $("#code").textContent = isPrivateCode(code) ? "Session" : code;
   const root = ref(db, "sessions/" + code);
   S.unsubs.push(onValue(ref(db, ".info/serverTimeOffset"), (s) => { S.offset = s.val() || 0; }));
   S.unsubs.push(onValue(ref(db, ".info/connected"), (s) => $("#dot").classList.toggle("ok", !!s.val())));
@@ -378,12 +397,20 @@ function join(code) {
       S.code = null; S.data = null; S.count = 0;
       try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
       showJoin();
-      $("#codeIn").value = c;
-      $("#err").textContent = `Session "${c}" doesn't exist yet. Start it on the timer display first.`;
+      if (isPrivateCode(c)) {
+        $("#codeIn").value = "";
+        $("#err").textContent = "That session doesn't exist or has closed. Get a new controller link from the timer display.";
+      } else {
+        $("#codeIn").value = c;
+        $("#err").textContent = `Session "${c}" doesn't exist yet. Start it on the timer display first.`;
+      }
       return;
     }
+    const la = Number(data.last_active) || 0;
+    if (la && serverNow() - la > IDLE_MS) { closeExpired(); return; }
     S.data = data; renderAll();
   }, (err) => {
+    if (/permission_denied/i.test(String(err.code || err.message))) { closeExpired(); return; }
     showJoin(); $("#err").textContent = "Could not open the session: " + err.message;
   }));
   requestWake();
@@ -397,7 +424,7 @@ function leave(silent) {
 function showJoin() {
   $("#join").classList.add("open");
   $("#app").hidden = true;
-  $("#codeIn").value = S.code || "";
+  $("#codeIn").value = S.code && !isPrivateCode(S.code) ? S.code : "";
 }
 
 // keep the phone screen awake while controlling
@@ -414,7 +441,14 @@ $("#joinForm").addEventListener("submit", (e) => {
   $("#err").textContent = "";
   join(v);
 });
-$("#leave").onclick = () => leave();
+$("#leave").onclick = () => {
+  if (isPrivateCode(S.code) && !confirm("Leave this session? Its code isn't shown anywhere, so you can only get back in with the controller link.")) return;
+  leave();
+};
+setInterval(() => {
+  const la = S.data && Number(S.data.last_active);
+  if (S.code && la && serverNow() - la > IDLE_MS) closeExpired();
+}, 60000);
 $("#master").onclick = () => {
   const cards = selectedCards();
   if (!cards.length) return;
